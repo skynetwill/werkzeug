@@ -1917,3 +1917,64 @@ def test_bind_untrusted_host() -> None:
 
     with pytest.raises(SecurityError):
         r.Map().bind_to_request(req)
+
+
+def test_consistent_relative_priority() -> None:
+    rule_1 = r.Rule("/<any(foo, bar):value>", endpoint="rule_1")
+    rule_2 = r.Rule("/<string:value>", endpoint="rule_2")
+    map_ = r.Map([rule_1, rule_2])
+    adapter = map_.bind("example.org", "/")
+    assert adapter.match("/foo") == ("rule_1", {"value": "foo"})
+
+    map_ = r.Map(
+        [
+            r.Rule("/<string:unrelated>/no_match", endpoint="no_match"),
+            rule_1.empty(),
+            rule_2.empty(),
+        ]
+    )
+    adapter = map_.bind("example.org", "/")
+    assert adapter.match("/foo") == ("rule_1", {"value": "foo"})
+
+
+def test_cross_converter_rule_specificity() -> None:
+    map_ = r.Map(
+        [
+            r.Rule("/<string:value>/<path:path>", endpoint="less_specific"),
+            r.Rule("/<any(foo, bar):value>/bar", endpoint="more_specific"),
+        ]
+    )
+    adapter = map_.bind("example.org", "/")
+    assert adapter.match("/foo/bar") == ("more_specific", {"value": "foo"})
+
+
+def test_consistent_relative_priority_uuid() -> None:
+    rule_0 = r.Rule("/<string:str>/<uuid:id>", endpoint="rule_0")
+    rule_1 = r.Rule("/<uuid:id>/<string:str>", endpoint="rule_1")
+    rule_2 = r.Rule("/<uuid:id>", endpoint="rule_2")
+    rule_3 = r.Rule("/<string:str>", endpoint="rule_3")
+    map_ = r.Map([rule_0, rule_1, rule_2, rule_3])
+    adapter = map_.bind("example.org", "/")
+    uid = uuid.UUID("00000000-0000-0000-0000-000000000000")
+    assert adapter.match(f"/{uid}/{uid}") == (
+        "rule_0",
+        {"id": uid, "str": str(uid)},
+    )
+    assert adapter.match(f"/{uid}/not_a_uuid") == (
+        "rule_1",
+        {"id": uid, "str": "not_a_uuid"},
+    )
+    assert adapter.match(f"/{uid}") == ("rule_2", {"id": uid})
+    assert adapter.match("/not_a_uuid") == ("rule_3", {"str": "not_a_uuid"})
+
+
+def test_equal_weight_strict_slashes() -> None:
+    map_ = r.Map(
+        [
+            r.Rule("/<any(foo, bar):value>/", endpoint="with_slash"),
+            r.Rule("/<string:value>", endpoint="without_slash"),
+        ]
+    )
+    adapter = map_.bind("example.org", "/")
+    assert adapter.match("/foo") == ("without_slash", {"value": "foo"})
+    assert adapter.match("/foo/") == ("with_slash", {"value": "foo"})
