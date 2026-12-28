@@ -121,6 +121,13 @@ class MultipartDecoder:
             % (LINE_BREAK, re.escape(boundary), LINE_BREAK, LINE_BREAK),
             re.MULTILINE,
         )
+        # Matches a boundary prefix at the end of the buffer that already
+        # contains the full boundary bytes (e.g. "\r\n--boundary",
+        # "\r\n--boundary-", or "\r\n--boundary  ") and is waiting for the
+        # closing "-" or line break.
+        self._trailing_boundary_re = re.compile(
+            rb"%s--%s(?:-|[^\S\n\r]*)\Z" % (LINE_BREAK, re.escape(boundary)),
+        )
         self._search_position = 0
         self._parts_decoded = 0
 
@@ -262,9 +269,14 @@ class MultipartDecoder:
                 data_end = match.start()
                 del_index = match.end()
             else:
-                data_end = del_index = (
-                    self._last_partial_boundary_index(data[data_start:]) + data_start
-                )
+                partial_match = self._trailing_boundary_re.search(data, data_start)
+                if partial_match is not None:
+                    data_end = del_index = partial_match.start()
+                else:
+                    data_end = del_index = (
+                        self._last_partial_boundary_index(data[data_start:])
+                        + data_start
+                    )
             more_data = match is None
         return bytes(data[data_start:data_end]), del_index, more_data
 

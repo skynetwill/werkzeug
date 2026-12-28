@@ -180,3 +180,103 @@ Content-Type: text/plain; charset="UTF-8"
     for event in events:
         result += encoder.send_event(event)
     assert data == result
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # Empty field with closing boundary
+        (
+            b'--WZBOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+            b"\r\n--WZBOUND--\r\n",
+            [b""],
+        ),
+        # Non-empty field with closing boundary
+        (
+            b'--WZBOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+            b"hello\r\n--WZBOUND--\r\n",
+            [b"hello"],
+        ),
+        # Multiple fields, including trailing horizontal whitespace on boundary
+        (
+            b'--WZBOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+            b"first\r\n--WZBOUND   \r\n"
+            b'Content-Disposition: form-data; name="b"\r\n\r\n'
+            b"second\r\n--WZBOUND--\r\n",
+            [b"first", b"second"],
+        ),
+        # Field body containing a false boundary prefix before the real boundary
+        (
+            b'--WZBOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+            b"data\r\n--WZBOUND_not_a_boundary\r\nmore\r\n--WZBOUND--\r\n",
+            [b"data\r\n--WZBOUND_not_a_boundary\r\nmore"],
+        ),
+    ],
+)
+def test_decoder_byte_by_byte_near_boundary(body: bytes, expected: list[bytes]) -> None:
+    boundary = b"WZBOUND"
+    decoder = MultipartDecoder(boundary)
+    parts: list[bytes] = []
+    current = bytearray()
+    index = 0
+    fed_end = False
+
+    while True:
+        event = decoder.next_event()
+        if isinstance(event, NeedData):
+            if index < len(body):
+                decoder.receive_data(body[index : index + 1])
+                index += 1
+            elif not fed_end:
+                decoder.receive_data(None)
+                fed_end = True
+            else:
+                break
+        elif isinstance(event, Data):
+            current.extend(event.data)
+            if not event.more_data:
+                parts.append(bytes(current))
+                current = bytearray()
+        elif isinstance(event, Epilogue):
+            break
+
+    assert parts == expected
+
+
+def test_decoder_every_two_chunk_split() -> None:
+    boundary = b"WZBOUND"
+    body = (
+        b'--WZBOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+        b"hello\r\n--WZBOUND   \r\n"
+        b'Content-Disposition: form-data; name="b"\r\n\r\n'
+        b"\r\n--WZBOUND--\r\n"
+    )
+
+    for split in range(1, len(body)):
+        decoder = MultipartDecoder(boundary)
+        chunks = [body[:split], body[split:]]
+        parts: list[bytes] = []
+        current = bytearray()
+        ci = 0
+        fed_end = False
+
+        while True:
+            event = decoder.next_event()
+            if isinstance(event, NeedData):
+                if ci < len(chunks):
+                    decoder.receive_data(chunks[ci])
+                    ci += 1
+                elif not fed_end:
+                    decoder.receive_data(None)
+                    fed_end = True
+                else:
+                    break
+            elif isinstance(event, Data):
+                current.extend(event.data)
+                if not event.more_data:
+                    parts.append(bytes(current))
+                    current = bytearray()
+            elif isinstance(event, Epilogue):
+                break
+
+        assert parts == [b"hello", b""], f"failed at split={split}"
